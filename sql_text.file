@@ -1,0 +1,161 @@
+-- handling foreign characters
+
+SELECT * FROM netflix_raw
+WHERE show_id = 's5023'
+
+-- remove duplicates
+
+SELECT show_id, COUNT(*)
+FROM netflix_raw
+GROUP BY show_id
+HAVING COUNT(*)>1
+
+SELECT *
+FROM netflix_raw
+WHERE CONCAT(UPPER(title), type) IN (
+    SELECT CONCAT(UPPER(title), type)
+    FROM netflix_raw
+    GROUP BY UPPER(title), type
+    HAVING COUNT(*) > 1
+)
+ORDER BY title;
+
+WITH cte as (
+SELECT *
+,ROW_NUMBER() OVER (PARTITION BY title, type ORDER BY show_id) AS rn
+FROM netflix_raw
+)
+SELECT show_id, type, title, cast(date_added as date) as date_added, release_year, rating, CASE WHEN duration 
+IS NULL then rating else duration end as duration, description
+INTO netflix
+FROM cte
+
+SELECT * FROM netflix
+
+
+SELECT show_id, TRIM(value) as director
+INTO netflix_directors
+FROM netflix_raw
+CROSS APPLY string_split(director, ',')
+
+SELECT * FROM netflix_directors
+
+SELECT show_id, TRIM(value) as country
+INTO netflix_country
+FROM netflix_raw
+CROSS APPLY string_split(country, ',')
+
+SELECT * FROM netflix_country
+
+SELECT show_id, TRIM(value) as cast
+INTO netflix_cast
+FROM netflix_raw
+CROSS APPLY string_split(cast, ',')
+
+SELECT * FROM netflix_cast
+
+SELECT show_id, TRIM(value) as genre
+INTO netflix_genre
+FROM netflix_raw
+CROSS APPLY string_split(listed_in, ',')
+
+SELECT * FROM netflix_genre
+
+-- populate missing values in country, duration columns
+INSERT INTO netflix_country
+SELECT nr.show_id, m.country
+FROM netflix_raw nr
+INNER JOIN (
+    SELECT nd.director, nc.country
+    FROM netflix_country nc
+    INNER JOIN netflix_directors nd
+        ON nc.show_id = nd.show_id
+    GROUP BY nd.director, nc.country
+) m
+    ON nr.director = m.director
+WHERE nr.country IS NULL;
+
+------------------------------------------------
+SELECT * FROM netflix_raw WHERE duration IS NULL
+
+SELECT director, country
+FROM netflix_country nc
+INNER JOIN netflix_directors nd on nc.show_id = nd.show_id
+ORDER BY director
+
+--netflix data analysis
+
+/*1  for each director count the no of movies and tv shows created by them in separate columns
+for directors who have created tv shows and movies both */
+
+WITH cte AS (
+    SELECT
+        nd.director,
+        n.type,
+        COUNT(DISTINCT n.show_id) AS cnt
+    FROM netflix n
+    INNER JOIN netflix_directors nd
+        ON n.show_id = nd.show_id
+    GROUP BY nd.director, n.type
+)
+SELECT
+    director,
+    SUM(CASE WHEN type = 'Movie' THEN cnt ELSE 0 END) AS no_of_movies,
+    SUM(CASE WHEN type = 'TV Show' THEN cnt ELSE 0 END) AS no_of_tvshow
+FROM cte
+GROUP BY director
+HAVING COUNT(DISTINCT type) > 1
+
+--2 which country has highest number of comedy movies
+
+SELECT TOP 1 nc.country,
+COUNT(DISTINCT ng.show_id) AS no_of_movies
+FROM netflix_genre ng
+INNER JOIN netflix_country nc
+    ON ng.show_id = nc.show_id
+INNER JOIN netflix n
+    ON ng.show_id = n.show_id
+WHERE ng.genre = 'Comedies'
+  AND n.type = 'Movie'
+GROUP BY nc.country
+ORDER BY no_of_movies DESC;
+
+--3 for each year (as per date added to netflix), which director has maximum number of movies released
+WITH cte AS (
+SELECT YEAR(date_added) as date_year, nd.director, COUNT(n.show_id) AS no_of_movies
+FROM netflix n
+INNER JOIN netflix_directors nd on n.show_id = nd.show_id
+WHERE type = 'Movie'
+GROUP BY nd.director, YEAR(date_added)
+),
+cte2 AS (
+SELECT * 
+,ROW_NUMBER() OVER(PARTITION BY date_year order by no_of_movies desc, director) as rn
+FROM cte
+-- ORDER BY date_year
+)
+SELECT * FROM cte2
+
+--4. What is the average duration of movies in each year
+
+SELECT ng.genre,
+AVG(CAST(REPLACE(duration, 'min', '') AS INT)) AS avg_duration
+FROM netflix N
+INNER JOIN netflix_genre ng ON n.show_id = ng.show_id
+WHERE type = 'Movie'
+GROUP BY ng.genre
+
+--5. Find the list of directors who have created horror and comedy movies both. Display director names along with
+--number of comedy and horror movies directed by them
+
+SELECT nd.director
+,COUNT(DISTINCT CASE WHEN genre = 'Comedies' then n.show_id end) as no_of_comedy
+,COUNT(DISTINCT CASE WHEN genre = 'Horror Movies' then n.show_id end) as no_of_horror
+FROM netflix n
+INNER JOIN netflix_genre ng ON n.show_id = ng.show_id
+INNER JOIN netflix_directors nd on n.show_id = nd.show_id
+WHERE type = 'Movie' and ng.genre IN ('Comedies', 'Horror Movies')
+GROUP BY nd.director
+HAVING COUNT(DISTINCT ng.genre) = 2
+
+SELECT genre FROM netflix_genre GROUP BY genre ORDER BY genre
